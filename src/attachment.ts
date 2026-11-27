@@ -82,7 +82,9 @@ export async function askWithFiles(opts: AskWithFilesOptions): Promise<SearchRes
     log("Navigating to perplexity.ai...");
     await page.goto(PERPLEXITY_HOME, { waitUntil: "domcontentloaded" });
     await dismissDialogs(page);
-    await page.locator("#ask-input").first().waitFor({ state: "visible", timeout: 15_000 });
+    // 2026-11-16 UI redesign: #ask-input textarea removed; ask box is now a
+    // contenteditable div[role=textbox] (see search.ts ASK_INPUT).
+    await page.locator('div[role="textbox"][contenteditable="true"]').first().waitFor({ state: "visible", timeout: 15_000 });
 
     if (opts.model) {
       log(`Selecting model: ${opts.model}...`);
@@ -95,13 +97,13 @@ export async function askWithFiles(opts: AskWithFilesOptions): Promise<SearchRes
     log("Typing query...");
     await page.keyboard.press("Escape");
     await page.waitForTimeout(300);
-    const searchBox = page.locator("#ask-input").first();
+    const searchBox = page.locator('div[role="textbox"][contenteditable="true"]').first();
     await searchBox.click();
     await searchBox.fill(opts.query);
     await searchBox.press("Enter");
 
     log("Waiting for answer to complete...");
-    const outcome = await waitForCompletion(page, timeoutMs);
+    const outcome = await waitForCompletion(page, timeoutMs, opts.query);
     if (outcome === "wall") throw new Error("Hit the anonymous login wall while authenticated — session likely expired, re-inject the cookie.");
     if (outcome === "timeout") log(`Answer did not stabilize within ${timeoutMs}ms — extracting what is there.`);
 

@@ -4,6 +4,11 @@ import { newSearchPage } from "./browser.js";
 const PERPLEXITY_HOME = "https://www.perplexity.ai/";
 export const DEFAULT_TIMEOUT_MS = 90_000;
 
+// Composer selector — 2026-11-16 UI redesign removed the #ask-input textarea
+// (verified live: page renders, but #ask-input no longer exists). The ask box
+// is now a contenteditable div[role=textbox], aria-label "Type @ for connectors".
+const ASK_INPUT = 'div[role="textbox"][contenteditable="true"]';
+
 // Maps source name to its SVG icon id in the Perplexity UI — locale-independent
 const SOURCE_ICON: Record<string, string> = {
   web:      "#pplx-icon-world",
@@ -41,16 +46,28 @@ export function projectUrl(project: string): string {
 
 // Model names as they appear in the UI model selector (2026-09).
 // Max-tier models omitted — account has Pro, not Max.
+// 2026-10-07: UI renamed — Best->"Nejští" (locale CZECH now; label is locale
+// dependent!), GPT-5.6 Terra gone -> GPT-6.1 Sol selectable, Claude Sonnet 5
+// -> Sonnet 5.5. Max-tagged entries listed but unselectable on Pro.
 const MODEL_LABELS: Record<string, string> = {
-  "best": "Best",
+  "best": "Nejlepší",
+  "gpt-6.1-sol": "GPT-6.1 Sol",
   "gpt-5.6-terra": "GPT-5.6 Terra",
   "gemini-3.8-flash": "Gemini 3.8 Flash",
   "claude-sonnet-5": "Claude Sonnet 5",
+  "claude-sonnet-5-5": "Claude Sonnet 5.5",
   "kimi-k3": "Kimi K3",
   "glm-5.3": "GLM 5.3",
   "grok-4.6": "Grok 4.6",
   "grok-4.7": "Grok 4.7",
   "nemotron-3-ultra": "Nemotron 3 Ultra",
+};
+
+// Locale-robust matcher: UI renders in the browser's language (CZ label
+// "Nejlepší" vs EN "Best"). Substring label match fails when labels are
+// localized; fall back to OR of known aliases per model key.
+const MODEL_ALIASES: Record<string, string[]> = {
+  best: ["Nejlepší", "Best"],
 };
 
 // Opens the model selector and picks the given model.
@@ -61,25 +78,52 @@ const MODEL_LABELS: Record<string, string> = {
 export async function selectModel(page: Page, model: string): Promise<void> {
   const label = MODEL_LABELS[model];
   if (!label) throw new Error(`Unknown model: ${model}`);
+  const aliases = MODEL_ALIASES[model] || [label];
 
-  const box = await page.evaluate(() => {
-    const btn = Array.from(document.querySelectorAll("button")).find(b => {
+  // 2026-11-24: the sidebar "Teammates" toggle is now the first chevron-down
+  // button with text on the page — the old heuristic clicked it and the model
+  // menu never opened (selectModel timeout). The composer's model selector is
+  // the chevron button whose label IS a model name.
+  const allLabels = [...Object.values(MODEL_LABELS), ...Object.values(MODEL_ALIASES).flat()];
+  const box = await page.evaluate((labels: string[]) => {
+    const chevBtns = Array.from(document.querySelectorAll("button")).filter(b => {
       const use = b.querySelector("use");
       const href = use?.getAttribute("xlink:href") || use?.getAttribute("href") || "";
       return href === "#pplx-icon-chevron-down" && !!(b.innerText || "").trim();
     });
+    // Pass 1: model selector displays the currently selected model name
+    let btn = chevBtns.find(b => labels.includes((b.innerText || "").trim()));
+    // Pass 2: fallback — first chevron button sharing a container with the
+    // ask textbox (composer), e.g. when the label set is stale
+    if (!btn) {
+      let scope = document.querySelector('div[role="textbox"][contenteditable="true"]');
+      while (scope && scope !== document.body && !btn) {
+        scope = scope.parentElement;
+        if (!scope) break;
+        const container: Element = scope;
+        btn = chevBtns.find(b => container.contains(b));
+      }
+    }
     if (!btn) return null;
     const r = btn.getBoundingClientRect();
-    return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
-  });
+    return { x: r.x + r.width / 2, y: r.y + r.height / 2, text: (btn.innerText || "").trim() };
+  }, allLabels);
   if (!box) throw new Error("Model selector button not found");
+
+  // If the composer already shows the wanted model (or an alias of it), skip
+  if (aliases.includes(box.text)) {
+    log(`Model already selected: ${box.text}`);
+    return;
+  }
 
   await page.mouse.click(box.x, box.y);
   await page.waitForTimeout(1000);
 
-  // Menu items are role=menu entries whose text contains the model label
+  // Menu items are role=menu entries whose text contains the model label.
+  // Locale-robust: use OR of aliases when defined (CZ "Nejlepší" vs EN "Best").
+  const pattern = aliases.join("|");
   const item = page.locator('[role="menu"] [role="menuitemradio"], [role="menu"] [role="menuitem"], [role="menu"] [role="option"], [role="menuitemradio"], [role="menuitem"], [role="option"]')
-    .filter({ hasText: label }).first();
+    .filter({ hasText: new RegExp(pattern) }).first();
   await item.waitFor({ state: "visible", timeout: 5_000 });
   await item.click();
   await page.waitForTimeout(500);
@@ -96,9 +140,12 @@ async function runSearch(query: string, timeoutMs: number, sources: string[] | n
     await dismissDialogs(page);
 
     // Wait for the search input to be ready before any further interaction
-    await page.locator("#ask-input").first().waitFor({ state: "visible", timeout: 10_000 });
-    // Second dismiss pass (2026-10-03, pop-os e3ab75d): a late consent overlay can
-    // appear after the input becomes visible and eats the model-selector click.
+    await page.locator(ASK_INPUT).first().waitFor({ state: "visible", timeout: 10_000 });
+
+    // Cookie/consent modal can render AFTER the input becomes visible (slow
+    // clients; seen 2026-10-03 on pop-os local instance) — its full-screen
+    // .inset-0 overlay then eats the model-selector mouse click. Dismiss again
+    // now that the DOM has settled.
     await dismissDialogs(page);
 
     if (model) {
@@ -126,7 +173,7 @@ async function runSearch(query: string, timeoutMs: number, sources: string[] | n
     await page.keyboard.press("Escape");
     await page.waitForTimeout(300);
 
-    const searchBox = page.locator("#ask-input").first();
+    const searchBox = page.locator(ASK_INPUT).first();
     await searchBox.waitFor({ state: "visible", timeout: 10_000 }).catch(async (err) => {
       const bodyHtml = await page.evaluate(() => document.body.innerHTML.slice(0, 5000));
       log(`DOM dump (first 5000 chars):\n${bodyHtml}`);
@@ -140,16 +187,16 @@ async function runSearch(query: string, timeoutMs: number, sources: string[] | n
     // Poll until the answer paragraph stabilizes (or the anonymous login wall /
     // the sources badge appears). The old "button with digits" heuristic fires
     // too early on sidebar/toolbar buttons.
-    const outcome = await waitForCompletion(page, timeoutMs);
+    const outcome = await waitForCompletion(page, timeoutMs, query);
     if (outcome === "wall") {
       // Anonymous wall — Perplexity often answers the 2nd query from the
       // same session, so retry once before giving up.
       log("Anonymous login wall hit, retrying query...");
-      const retryBox = page.locator("#ask-input").first();
+      const retryBox = page.locator(ASK_INPUT).first();
       await retryBox.click();
       await retryBox.fill(query);
       await retryBox.press("Enter");
-      await waitForCompletion(page, timeoutMs);
+      await waitForCompletion(page, timeoutMs, query);
     }
 
     await dismissDialogs(page);
@@ -160,11 +207,7 @@ async function runSearch(query: string, timeoutMs: number, sources: string[] | n
       extractSources(page),
     ]);
     // 2026 UI: the thread panel starts with the question bubble — strip it.
-    let answer = answerRaw.trim();
-    const qhead = query.trim().slice(0, 60);
-    if (qhead && answer.startsWith(qhead)) {
-      answer = answer.slice(qhead.length).trim();
-    }
+    const answer = stripQuestionEcho(answerRaw, query);
 
     log(`Done. Answer length: ${answer.length} chars, sources: ${citedSources.length}`);
     return { answer, sources: citedSources };
@@ -229,9 +272,41 @@ async function selectSources(page: Page, sources: string[]): Promise<void> {
   await page.waitForTimeout(300);
 }
 
+// Strips the echoed question bubble from the start of an extracted answer.
+// 2026-11-16: the echo can run the whole query together (newlines collapse to
+// nothing during extraction, e.g. "tykáním.Popis"), so match whitespace-
+// insensitively: walk both strings ignoring whitespace until the query is
+// consumed, then drop that prefix. Falls back to the old 60-char strip.
+export function stripQuestionEcho(answer: string, query: string): string {
+  let out = (answer ?? "").trim();
+  const qChars = (query ?? "").trim().replace(/\s+/g, "");
+  if (qChars) {
+    const aChars = out;
+    let i = 0, q = 0;
+    while (q < qChars.length && i < aChars.length) {
+      if (/\s/.test(aChars[i])) { i++; continue; }
+      if (aChars[i] === qChars[q]) { i++; q++; continue; }
+      break;
+    }
+    if (q === qChars.length) return aChars.slice(i).trim();
+  }
+  const qhead = (query ?? "").trim().slice(0, 60);
+  if (qhead && out.startsWith(qhead)) return out.slice(qhead.length).trim();
+  // The question bubble can ELIDE spans of the query (observed 2026-11-16:
+  // the word "ekonomický" dropped mid-bubble), breaking prefix matching.
+  // The echo does end with the query's tail, though — cut through its first
+  // occurrence. The tail is instruction text, never part of a real answer.
+  const qtail = (query ?? "").trim().slice(-35);
+  if (qtail.length >= 15) {
+    const t = out.indexOf(qtail);
+    if (t !== -1) return out.slice(t + qtail.length).trim();
+  }
+  return out;
+}
+
 // Waits until the answer in the thread-content area stabilizes, the anonymous
 // login wall appears, or the timeout elapses. Returns "ok" | "wall" | "timeout".
-export async function waitForCompletion(page: Page, timeoutMs: number): Promise<"ok" | "wall" | "timeout"> {
+export async function waitForCompletion(page: Page, timeoutMs: number, query: string | null = null): Promise<"ok" | "wall" | "timeout"> {
   const deadline = Date.now() + timeoutMs;
   const POLL_MS = 1500;
   let lastLen = -1;
@@ -240,16 +315,29 @@ export async function waitForCompletion(page: Page, timeoutMs: number): Promise<
 
   while (Date.now() < deadline) {
     await page.waitForTimeout(POLL_MS);
-    const state = await page.evaluate(() => {
+    const state = await page.evaluate((qtext: string | null) => {
       const tc = document.querySelector('div[class*="thread-content"]') ?? document.querySelector('[role="tabpanel"]');
       const body = document.body.innerText;
+      let panelText = (tc as HTMLElement | null)?.innerText.trim() ?? "";
+      // 2026-11-16: the panel opens with the echoed question bubble, which the
+      // old heuristic mistook for a finished answer (echo bug). Measure only
+      // text BEYOND the echo — while the model is still generating, that is
+      // empty and the poller keeps waiting regardless of UI language.
+      if (qtext) {
+        const head = qtext.trim().slice(0, 40);
+        const idx = panelText.indexOf(head);
+        if (idx !== -1) {
+          const echoEnd = idx + Math.min(qtext.trim().length, panelText.length - idx);
+          panelText = (panelText.slice(0, idx) + panelText.slice(echoEnd)).trim();
+        }
+      }
       return {
-        answerLen: (tc as HTMLElement | null)?.innerText.trim().length ?? 0,
+        answerLen: panelText.length,
         hasSources: /Sources\s*\n?\s*\d+/i.test(body),
         generating: /Searching the web|Researching|Starting/i.test(body),
         wall: /Sign up and repeat your request/i.test(body),
       };
-    });
+    }, query);
 
     if (state.wall) return "wall";
     // Done = sources badge present, no "Searching" indicator, AND the answer
@@ -277,7 +365,7 @@ export async function dismissDialogs(page: Page): Promise<void> {
   // Cookie policy bottom sheet (project pages, seen 2026-10-02) — buttons
   // "Allow all" / "Only necessary". Old FR/EN banner variants kept too.
   const cookieBtn = page.locator(
-    'button:has-text("Cookies nécessaires"), button:has-text("Necessary cookies"), button:has-text("Allow all"), button:has-text("Only necessary"), button:has-text("Povolit vše"), button:has-text("Pouze nezbytné"), button:has-text("Přijmout vše")'
+    'button:has-text("Cookies nécessaires"), button:has-text("Necessary cookies"), button:has-text("Allow all"), button:has-text("Only necessary"), button:has-text("Povolit vše"), button:has-text("Jen nezbytné"), button:has-text("Pouze nezbytné"), button:has-text("Přijmout vše")'
   ).first();
   if (await cookieBtn.isVisible({ timeout: 1_500 }).catch(() => false)) {
     log("Dismissing cookie banner...");
