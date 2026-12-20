@@ -10,14 +10,25 @@ import { askWithFiles } from "./attachment.js";
 // "Max"-tagged models (GPT-5.6 Sol, Claude Opus 5) excluded — require Max subscription.
 export const MODELS = [
   "best",
+  "gpt-6.2-sol",
+  "gpt-6.2-astra",
+  "gpt-6.3-astra",
+  "gpt-6.1-sol",
   "gpt-5.6-terra",
   "gemini-3.8-flash",
+  "gemini-4-carbon",
+  "gemini-helium",
+  "gemini-4-neon",
   "claude-sonnet-5",
+  "claude-sonnet-5-5",
+  "claude-opus-5-5",
+  "claude-fable-5-2",
   "kimi-k3",
   "glm-5.3",
   "grok-4.6",
   "grok-4.7",
   "nemotron-3-ultra",
+  "nemotron-3.5-super-vl",
 ] as const;
 
 function formatResult(result: SearchResult): string {

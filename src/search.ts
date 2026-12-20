@@ -51,16 +51,25 @@ export function projectUrl(project: string): string {
 // -> Sonnet 5.5. Max-tagged entries listed but unselectable on Pro.
 const MODEL_LABELS: Record<string, string> = {
   "best": "Nejlepší",
+  "gpt-6.2-sol": "GPT-6.2 Sol",
+  "gpt-6.2-astra": "GPT-6.2 Astra",
+  "gpt-6.3-astra": "GPT-6.3 Astra",
   "gpt-6.1-sol": "GPT-6.1 Sol",
   "gpt-5.6-terra": "GPT-5.6 Terra",
   "gemini-3.8-flash": "Gemini 3.8 Flash",
+  "gemini-4-carbon": "Gemini 4 Carbon",
+  "gemini-helium": "Gemini Helium",
+  "gemini-4-neon": "Gemini 4 Neon",
   "claude-sonnet-5": "Claude Sonnet 5",
   "claude-sonnet-5-5": "Claude Sonnet 5.5",
+  "claude-opus-5-5": "Claude Opus 5.5",
+  "claude-fable-5-2": "Claude Fable 5.2",
   "kimi-k3": "Kimi K3",
   "glm-5.3": "GLM 5.3",
   "grok-4.6": "Grok 4.6",
   "grok-4.7": "Grok 4.7",
   "nemotron-3-ultra": "Nemotron 3 Ultra",
+  "nemotron-3.5-super-vl": "Nemotron 3.5 Super VL",
 };
 
 // Locale-robust matcher: UI renders in the browser's language (CZ label
